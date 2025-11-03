@@ -37,11 +37,22 @@ graph LR
 ## 3. Architecture Summary
 
 ### Scheduled Analysis Flow
-1. Hourly scheduler triggers per company
-2. Fetches up to 100 reviews with status='processed_for_sentiment'
-3. Packages reviews into structured JSON
-4. Sends to FastAPI for advanced analysis
-5. Stores results in company_analysis table
+
+#### Review Processing (ReviewProcessorService)
+- Runs every 5 minutes
+- Processes all pending reviews through sentiment analysis
+- Updates review status and creates alerts/suggestions
+- Generates immediate alerts for negative reviews
+- Creates action suggestions based on feedback content
+
+#### Company Analysis (CompanyAnalysisService)
+- Runs every hour
+- Analyzes reviews for each company (or single company if configured)
+- Fetches up to 100 reviews with status='processed_for_sentiment'
+- Packages reviews into structured JSON
+- Sends to FastAPI for advanced analysis
+- Stores results in company_analysis table
+- Can be configured to analyze specific company via `analysis.target.company`
 
 ### Key Components
 - ReviewProcessorService: Initial sentiment processing
@@ -92,15 +103,45 @@ public class Company {
 
 ## 5. Key Endpoints
 
-### Spring Boot Endpoints
-- `GET /api/companies` - List all companies
-- `GET /api/reviews` - List all reviews
-- `POST /api/reviews` - Create new review
-- `GET /api/companies/{id}/analysis` - Get latest company analysis
-- `POST /scheduler/analyze/{companyId}` - Trigger manual analysis
+### Spring Boot REST Endpoints
 
-### FastAPI Endpoints
-- `POST /analyze/company` - Deep review analysis
+#### 1. Reviews API (`/api/reviews`)
+| Method | Endpoint | Description | Request Body | Response |
+|--------|----------|-------------|--------------|-----------|
+| POST | `/collect` | Submit new review | `Review` object | Success message |
+| GET | `/` | List all reviews | - | `List<Review>` |
+| POST | `/process` | Process all pending reviews | - | Success message |
+| POST | `/process/{id}` | Process specific review | - | Success message |
+
+#### 2. Companies API (`/api/companies`)
+| Method | Endpoint | Description | Request Body | Response |
+|--------|----------|-------------|--------------|-----------|
+| POST | `/` | Create company | `Company` object | Created company |
+| GET | `/` | List all companies | - | `List<Company>` |
+| GET | `/{id}` | Get company by ID | - | `Company` |
+| DELETE | `/{id}` | Delete company | - | No content |
+
+#### 3. Sectors API (`/api/sectors`)
+| Method | Endpoint | Description | Request Body | Response |
+|--------|----------|-------------|--------------|-----------|
+| POST | `/` | Create sector | `Sector` object | Created sector |
+| GET | `/` | List all sectors | - | `List<Sector>` |
+| DELETE | `/{id}` | Delete sector | - | No content |
+
+### FastAPI Integration
+
+#### 1. Sentiment Analysis Client
+- **Service**: `SentimentClient`
+- **Endpoint**: Configured via `sentiment.api.url` in properties
+- **Request**: Text content of review
+- **Response**: Sentiment score, category, and alert flags
+- **Error Handling**: Logs errors and throws runtime exceptions
+
+#### 2. Company Analysis Client
+- **Service**: `CompanyAnalysisClient`
+- **Base URL**: Configured via `fastapi.base.url` (default: http://localhost:8000)
+- **Endpoint**: `/analyze/company`
+- **Request Format**:
   ```json
   {
     "company_name": "string",
@@ -113,6 +154,7 @@ public class Company {
     ]
   }
   ```
+- **Response**: Aggregated analysis results with trends and insights
 
 ## 6. AI Prompt & Analysis Logic
 
@@ -230,11 +272,33 @@ src/main/resources/db/migration/
 - MySQL 8.1+
 - FastAPI server running on port 8000
 
-### Configuration
+### Configuration (application.properties)
 ```properties
-# application.properties
+# Database Configuration
 spring.datasource.url=jdbc:mysql://localhost:3306/review_collector
+spring.datasource.username=root
+spring.datasource.password=root
+spring.datasource.driver-class-name=com.mysql.cj.jdbc.Driver
+
+# JPA Configuration
+spring.jpa.hibernate.ddl-auto=validate
+spring.jpa.show-sql=false
+
+# FastAPI integration
 fastapi.base.url=http://localhost:8000
+
+# Scheduling
+analysis.schedule.interval=3600000  # 1 hour
+
+# Analysis Configuration
+analysis.target.company=ABC Ltd     # Optional: Limit analysis to one company
+
+# Connection Pool
+spring.datasource.hikari.maximum-pool-size=10
+spring.datasource.hikari.minimum-idle=2
+spring.datasource.hikari.idle-timeout=10000
+spring.datasource.hikari.max-lifetime=300000
+spring.datasource.hikari.connection-timeout=20000
 ```
 
 ### Build & Run
