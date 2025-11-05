@@ -13,8 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 import jakarta.annotation.PostConstruct;
 
 import java.time.LocalDateTime;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 
 @Service
 @RequiredArgsConstructor
@@ -23,28 +22,29 @@ public class CompanyAnalysisService {
     private final CompanyRepository companyRepository;
     private final ReviewRepository reviewRepository;
     private final CompanyAnalysisRepository analysisRepository;
+    private final SectorAnalysisRepository sectorAnalysisRepository;
+    private final TopicAnalysisRepository topicAnalysisRepository;
     private final CompanyAnalysisClient analysisClient;
     private final ObjectMapper objectMapper;
-    
+
     @Value("${analysis.target.company:}")
     private String targetCompanyName;
 
-    @Scheduled(fixedRate = 3600000) // 1 hour in milliseconds
+    @Scheduled(fixedRate = 3600000) // Every 1 hour
     public void scheduleCompanyAnalysis() {
-        log.info("Starting scheduled analysis for one company: {}", targetCompanyName);
+        log.info("Starting scheduled analysis for: {}", targetCompanyName);
         if (targetCompanyName == null || targetCompanyName.isBlank()) {
             log.warn("No target company configured (analysis.target.company). Skipping scheduled analysis.");
             return;
         }
 
-        List<Company> companies = companyRepository.findAll();
-        Company target = companies.stream()
-            .filter(c -> targetCompanyName.equalsIgnoreCase(c.getName()))
-            .findFirst()
-            .orElse(null);
+        Company target = companyRepository.findAll().stream()
+                .filter(c -> targetCompanyName.equalsIgnoreCase(c.getName()))
+                .findFirst()
+                .orElse(null);
 
         if (target == null) {
-            log.warn("Configured target company '{}' not found. Skipping analysis.", targetCompanyName);
+            log.warn("Configured company '{}' not found.", targetCompanyName);
             return;
         }
 
@@ -54,136 +54,201 @@ public class CompanyAnalysisService {
     @PostConstruct
     public void runOnceOnStartup() {
         if (targetCompanyName == null || targetCompanyName.isBlank()) {
-            log.info("No target company configured for startup run (analysis.target.company). Skipping initial analysis.");
+            log.info("No target company configured for startup run. Skipping.");
             return;
         }
-        log.info("Triggering initial scheduled analysis for one company: {}", targetCompanyName);
+        log.info("Triggering initial scheduled analysis for: {}", targetCompanyName);
         scheduleCompanyAnalysis();
     }
 
     @Transactional
-    public void analyzeCompanyReviews(Company company) {
+    public Map<String, Object> analyzeCompanyReviews(Company company) {
         try {
-            log.info("🔍 Starting analysis for company: {}", company.getName());
-            
-            // Find up to 100 unprocessed reviews for this company
             List<Review> reviews = reviewRepository.findTop100ByCompanyAndStatusOrderByTimestampDesc(
-                company, "processed_for_sentiment");
-                
+                    company, "processed_for_sentiment"
+            );
+
             if (reviews.isEmpty()) {
                 log.info("No reviews to analyze for company: {}", company.getName());
-                return;
+                return Map.of("message", "No reviews to analyze");
             }
 
-            log.info("📊 Found {} reviews to analyze for company: {}", reviews.size(), company.getName());
-
-            // Send to FastAPI for analysis
+            // 🔹 Send data to FastAPI
             Map<String, Object> analysis = analysisClient.analyzeCompanyReviews(company, reviews);
-            
-            log.info("📦 Received analysis response with {} keys: {}", 
-                analysis.size(), analysis.keySet());
-            log.debug("📦 Full analysis response: {}", analysis);
+            log.info("📦 Received analysis response for {}: {}", company.getName(), analysis);
 
-            // ✅ Extract overall sentiment with proper error handling
-            Double overallSentiment = extractOverallSentiment(analysis);
-            
-            if (overallSentiment == null) {
-                log.error("❌ Could not extract overall sentiment from analysis response");
-                log.error("Response keys: {}", analysis.keySet());
-                log.error("Full response: {}", analysis);
-                throw new RuntimeException("Invalid analysis response: missing sentiment score");
+            // ✅ Validate structure
+            if (analysis == null || !analysis.containsKey("sectors")) {
+                log.error("❌ Invalid response structure from FastAPI");
+                throw new IllegalArgumentException("Invalid response structure from FastAPI");
             }
-            
-            log.info("✅ Extracted overall sentiment: {}", overallSentiment);
 
-            // ✅ Save the analysis result
-            CompanyAnalysis result = CompanyAnalysis.builder()
-                .company(company)
-                .analyzedAt(LocalDateTime.now())
-                .overallSentiment(overallSentiment)
-                .analysisJson(objectMapper.writeValueAsString(analysis))
-                .build();
-                
-            CompanyAnalysis saved = analysisRepository.save(result);
-            log.info("💾 Saved analysis with ID: {}", saved.getId());
+            // ✅ Extract overall sentiment
+            Double overallSentiment = extractOverallSentiment(analysis);
 
-            // ✅ Mark reviews as processed
-            reviews.forEach(review -> {
-                review.setStatus("processed");
-                reviewRepository.save(review);
-            });
+            // ✅ Extract trend summary and general insights
+            String trendSummary = (String) analysis.getOrDefault("trend_summary", "");
+            List<String> generalInsights = (List<String>) analysis.getOrDefault("general_insights", new ArrayList<>());
 
-            log.info("✅ Successfully analyzed {} reviews for company: {}", 
-                reviews.size(), company.getName());
-            
+            CompanyAnalysis companyAnalysis = CompanyAnalysis.builder()
+                    .company(company)
+                    .analyzedAt(LocalDateTime.now())
+                    .overallSentiment(overallSentiment)
+                    .trendSummary(trendSummary)
+                    .analysisJson(objectMapper.writeValueAsString(analysis))
+                    .build();
+
+// ✅ Set general insights using the JSON setter
+            companyAnalysis.setGeneralInsights(generalInsights);
+
+
+
+            // ✅ Process and save sectors
+            Object sectorsObj = analysis.get("sectors");
+            if (sectorsObj instanceof List<?> sectorsList) {
+                for (Object sectorData : sectorsList) {
+                    if (sectorData instanceof Map) {
+                        Map sectorMap = (Map) sectorData;
+
+                        SectorAnalysis sectorAnalysis = SectorAnalysis.builder()
+                                .companyAnalysis(companyAnalysis)
+                                .sectorName((String) sectorMap.getOrDefault("sector", "General"))
+                                .trend((String) sectorMap.getOrDefault("trend", "Neutral"))
+                                .averageSentiment(((Number) sectorMap.getOrDefault("average_sentiment", 0.0)).doubleValue())
+                                .build();
+
+                        // ✅ setSuggestions() handles JSON conversion
+                        sectorAnalysis.setSuggestions(
+                                (List<String>) sectorMap.getOrDefault("suggestions", new ArrayList<>())
+                        );
+
+                        companyAnalysis.getSectors().add(sectorAnalysis);
+
+                        log.debug("✅ Added sector: {} with sentiment: {}",
+                                sectorAnalysis.getSectorName(), sectorAnalysis.getAverageSentiment());
+                    } else {
+                        log.error("❌ Invalid sector entry format: {}", sectorData);
+                    }
+                }
+            } else {
+                log.error("❌ Unexpected 'sectors' type: {}",
+                        sectorsObj != null ? sectorsObj.getClass().getSimpleName() : "null");
+            }
+
+
+
+            // ✅ Process and save topics
+            Object topicsObj = analysis.get("topics");
+            if (topicsObj instanceof List<?> topicsList) {
+                for (Object topicData : topicsList) {
+                    if (topicData instanceof Map) {
+                        Map topicMap = (Map) topicData;
+
+                        TopicAnalysis topicAnalysis = TopicAnalysis.builder()
+                                .companyAnalysis(companyAnalysis)
+                                .topicName((String) topicMap.getOrDefault("topic", "General Topic"))
+                                .averageSentiment(((Number) topicMap.getOrDefault("average_sentiment", 0.0)).doubleValue())
+                                .countOfPositiveReviews(((Number) topicMap.getOrDefault("count_of_positive_reviews", 0)).intValue())
+                                .countOfNegativeReviews(((Number) topicMap.getOrDefault("count_of_negative_reviews", 0)).intValue())
+                                .build();
+
+                        // ✅ use new JSON setter methods
+                        topicAnalysis.setPositiveReviews(
+                                (List<String>) topicMap.getOrDefault("positive_examples", new ArrayList<>())
+                        );
+                        topicAnalysis.setNegativeReviews(
+                                (List<String>) topicMap.getOrDefault("negative_examples", new ArrayList<>())
+                        );
+
+                        companyAnalysis.getTopics().add(topicAnalysis);
+
+                        log.debug("✅ Added topic: {} with sentiment: {}",
+                                topicAnalysis.getTopicName(), topicAnalysis.getAverageSentiment());
+                    } else {
+                        log.error("❌ Invalid topic entry format: {}", topicData);
+                    }
+                }
+            } else {
+                log.warn("⚠️ No topics found in analysis response");
+            }
+
+
+            // ✅ Save everything (cascade will save related entities)
+            CompanyAnalysis savedAnalysis = analysisRepository.save(companyAnalysis);
+
+            log.info("✅ Saved analysis with {} sectors and {} topics",
+                    companyAnalysis.getSectors().size(),
+                    companyAnalysis.getTopics().size());
+
+            // ✅ Update review statuses
+            for (Review review : reviews) {
+                review.setStatus("PROCESSED");
+            }
+            reviewRepository.saveAll(reviews);
+
+            log.info("✅ Successfully analyzed {} reviews for company: {}", reviews.size(), company.getName());
+            return analysis;
+
         } catch (Exception e) {
-            log.error("❌ Error analyzing reviews for company {}: {}", 
-                company.getName(), e.getMessage());
-            log.error("Stack trace: ", e);
-            throw new RuntimeException("Analysis failed for company: " + company.getName(), e);
+            log.error("❌ Error analyzing reviews for company {}: {}",
+                    company.getName(), e.getMessage(), e);
+            return Map.of("error", e.getMessage());
         }
     }
 
-    /**
-     * Extract overall sentiment from FastAPI response
-     * Handles multiple possible response formats
-     */
     private Double extractOverallSentiment(Map<String, Object> analysis) {
         try {
-            // Try multiple possible keys in order of preference
-            String[] possibleKeys = {
-                "overall_sentiment_score",  // FastAPI snake_case
-                "overallSentimentScore",    // camelCase
-                "overall_sentiment",        // alternative
-                "overallSentiment",         // alternative
-                "sentiment_score",          // alternative
-                "sentimentScore"            // alternative
-            };
-
-            for (String key : possibleKeys) {
-                if (analysis.containsKey(key) && analysis.get(key) != null) {
-                    Object value = analysis.get(key);
-                    log.debug("🔑 Found sentiment with key '{}': {}", key, value);
-                    
-                    if (value instanceof Number) {
-                        return ((Number) value).doubleValue();
-                    } else if (value instanceof String) {
-                        try {
-                            return Double.parseDouble((String) value);
-                        } catch (NumberFormatException e) {
-                            log.warn("Could not parse sentiment value '{}' as double", value);
-                        }
-                    }
-                }
+            if (analysis == null || !analysis.containsKey("overall_sentiment")) {
+                log.warn("⚠️ No 'overall_sentiment' key found in analysis");
+                return 0.0;
             }
 
-            // If no direct key found, try nested "sectors.average_sentiment"
-            if (analysis.containsKey("sectors") && analysis.get("sectors") instanceof Map) {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> sectors = (Map<String, Object>) analysis.get("sectors");
-                
-                if (sectors.containsKey("average_sentiment")) {
-                    Object value = sectors.get("average_sentiment");
-                    log.debug("🔑 Found sentiment in sectors.average_sentiment: {}", value);
-                    
-                    if (value instanceof Number) {
-                        return ((Number) value).doubleValue();
-                    }
-                }
+            Object sentimentValue = analysis.get("overall_sentiment");
+            if (sentimentValue instanceof Number num) {
+                return num.doubleValue();
+            } else if (sentimentValue instanceof String str) {
+                return Double.parseDouble(str);
             }
 
-            log.warn("⚠️ Could not find sentiment score in response. Available keys: {}", 
-                analysis.keySet());
-            return null;
-            
+            log.warn("⚠️ Unexpected type for overall_sentiment: {}",
+                    sentimentValue.getClass().getSimpleName());
+            return 0.0;
+
         } catch (Exception e) {
-            log.error("Error extracting sentiment: {}", e.getMessage());
-            return null;
+            log.error("Error extracting overall sentiment: {}", e.getMessage());
+            return 0.0;
         }
     }
 
     public CompanyAnalysis getLatestAnalysis(Company company) {
         return analysisRepository.findTopByCompanyOrderByAnalyzedAtDesc(company)
-            .orElseThrow(() -> new RuntimeException("No analysis found for company: " + company.getName()));
+                .orElseThrow(() -> new RuntimeException("No analysis found for company: " + company.getName()));
+    }
+
+    public List<CompanyAnalysis> getAllAnalysesForCompany(Company company) {
+        return analysisRepository.findByCompanyOrderByAnalyzedAtDesc(company);
+    }
+
+    public List<SectorAnalysis> getSectorsForAnalysis(Long analysisId) {
+        return sectorAnalysisRepository.findByCompanyAnalysisIdOrderByAverageSentimentDesc(analysisId);
+    }
+
+    public List<TopicAnalysis> getTopicsForAnalysis(Long analysisId) {
+        return topicAnalysisRepository.findByCompanyAnalysisIdOrderByAverageSentimentDesc(analysisId);
+    }
+
+    public List<SectorAnalysis> getWorstPerformingSectors(Long analysisId, int limit) {
+        return sectorAnalysisRepository.findByCompanyAnalysisIdOrderByAverageSentimentDesc(analysisId)
+                .stream()
+                .sorted(Comparator.comparing(SectorAnalysis::getAverageSentiment))
+                .limit(limit)
+                .toList();
+    }
+
+    public List<TopicAnalysis> getBestPerformingTopics(Long analysisId, int limit) {
+        return topicAnalysisRepository.findByCompanyAnalysisIdOrderByAverageSentimentDesc(analysisId)
+                .stream()
+                .limit(limit)
+                .toList();
     }
 }

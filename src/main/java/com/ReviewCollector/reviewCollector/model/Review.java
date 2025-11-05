@@ -47,6 +47,10 @@ public class Review {
     @JoinColumn(name = "company_id")
     private Company company;
 
+    @ManyToOne
+    @JoinColumn(name = "sector_id", nullable = true)
+    private Sector sector;
+
 
     @PrePersist
     protected void onCreate() {

@@ -4,6 +4,7 @@ import com.ReviewCollector.reviewCollector.model.Company;
 import com.ReviewCollector.reviewCollector.model.Review;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
@@ -21,12 +22,16 @@ public class CompanyAnalysisClient {
     private String fastApiBaseUrl;
 
     private final RestTemplate restTemplate = new RestTemplate();
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper;
+
+    public CompanyAnalysisClient() {
+        objectMapper = new ObjectMapper();
+        objectMapper.enable(SerializationFeature.INDENT_OUTPUT); // ✅ Pretty print JSON
+    }
 
     public Map<String, Object> analyzeCompanyReviews(Company company, List<Review> reviews) {
         try {
             String url = fastApiBaseUrl + "/analyze/company";
-            
             log.info("🚀 Calling FastAPI at: {}", url);
 
             // ✅ Prepare payload
@@ -43,7 +48,7 @@ public class CompanyAnalysisClient {
             }
             payload.put("reviews", reviewList);
 
-            log.debug("📤 Request payload: {}", objectMapper.writeValueAsString(payload));
+            log.debug("📤 Request Payload:\n{}", objectMapper.writeValueAsString(payload));
 
             // ✅ Prepare headers
             HttpHeaders headers = new HttpHeaders();
@@ -51,16 +56,16 @@ public class CompanyAnalysisClient {
             headers.setAccept(List.of(MediaType.APPLICATION_JSON));
 
             HttpEntity<Map<String, Object>> requestEntity = new HttpEntity<>(payload, headers);
-            
+
             // ✅ Make the request
             ResponseEntity<String> response = restTemplate.exchange(
-                url,
-                HttpMethod.POST,
-                requestEntity,
-                String.class
+                    url,
+                    HttpMethod.POST,
+                    requestEntity,
+                    String.class
             );
 
-            // ✅ Check status code
+            // ✅ Check for response status
             if (!response.getStatusCode().is2xxSuccessful()) {
                 int statusCode = response.getStatusCode().value();
                 String errorBody = response.getBody();
@@ -68,38 +73,42 @@ public class CompanyAnalysisClient {
                 throw new RuntimeException("FastAPI error: " + statusCode + " - " + errorBody);
             }
 
-            // ✅ Parse response
             String body = response.getBody();
-            
             if (body == null || body.trim().isEmpty()) {
                 log.error("❌ FastAPI returned empty body");
                 throw new RuntimeException("Empty response from FastAPI");
             }
-            
-            log.info("📥 Raw Response from FastAPI: {}", body);
 
-            // ✅ Parse to JsonNode first to handle nested structures better
+            // ✅ Parse and log response
             JsonNode jsonNode = objectMapper.readTree(body);
-            
-            // ✅ Convert to Map preserving structure
+            String prettyJson = objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(jsonNode);
+
+            log.info("\n🧠 FastAPI Response for Company '{}':\n{}", company.getName(), prettyJson);
+
+            // ✅ Check if message like Gemini ("✅ Analysis triggered for company") exists
+            if (jsonNode.has("detail")) {
+                log.info("✅ {}", jsonNode.get("detail").asText());
+            } else if (body.contains("✅ Analysis triggered")) {
+                log.info("{}", body.trim());
+            }
+
+            // ✅ Convert to Map and return
             @SuppressWarnings("unchecked")
             Map<String, Object> parsedResponse = objectMapper.convertValue(jsonNode, Map.class);
-            
+
             log.info("✅ Successfully parsed response with {} keys", parsedResponse.size());
-            log.debug("📊 Parsed keys: {}", parsedResponse.keySet());
-            
+            log.debug("📊 Parsed Keys: {}", parsedResponse.keySet());
+
             return parsedResponse;
 
         } catch (RestClientException e) {
-            log.error("❌ RestClient error calling FastAPI for company {}: {}", 
-                company.getName(), e.getMessage());
-            log.error("Stack trace: ", e);
+            log.error("❌ RestClient error calling FastAPI for company {}: {}", company.getName(), e.getMessage());
+            log.debug("Stack trace: ", e);
             throw new RuntimeException("Failed to connect to FastAPI: " + e.getMessage(), e);
-            
+
         } catch (Exception e) {
-            log.error("❌ Unexpected error calling FastAPI for company {}: {}", 
-                company.getName(), e.getMessage());
-            log.error("Stack trace: ", e);
+            log.error("❌ Unexpected error calling FastAPI for company {}: {}", company.getName(), e.getMessage());
+            log.debug("Stack trace: ", e);
             throw new RuntimeException("Error analyzing company: " + e.getMessage(), e);
         }
     }

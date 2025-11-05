@@ -1,9 +1,8 @@
 package com.ReviewCollector.reviewCollector.service;
 
 import com.ReviewCollector.reviewCollector.client.SentimentClient;
-import com.ReviewCollector.reviewCollector.model.Review;
-import com.ReviewCollector.reviewCollector.service.SuggestionService;
-import com.ReviewCollector.reviewCollector.repository.ReviewRepository;
+import com.ReviewCollector.reviewCollector.model.*;
+import com.ReviewCollector.reviewCollector.repository.*;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -11,19 +10,22 @@ import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Optional;
 
 @Service
 @AllArgsConstructor
 @Slf4j
 public class ReviewProcessorService {
 
-    private final ReviewRepository repository;
+    private final ReviewRepository reviewRepository;
     private final SentimentClient sentimentClient;
     private final AlertService alertService;
     private final SuggestionService suggestionService;
+    private final SectorRepository sectorRepository;
+    private final CompanyRepository companyRepository;
 
     public void processAllPending() {
-        List<Review> pending = repository.findByStatus("pending_analysis");
+        List<Review> pending = reviewRepository.findByStatus("pending_analysis");
 
         if (pending.isEmpty()) {
             log.info("No pending reviews to process");
@@ -31,14 +33,11 @@ public class ReviewProcessorService {
         }
 
         log.info("Processing {} pending reviews", pending.size());
-
-        for (Review review : pending) {
-            process(review);
-        }
+        pending.forEach(this::process);
     }
 
     public boolean processById(Long id) {
-        return repository.findById(id)
+        return reviewRepository.findById(id)
                 .map(review -> {
                     process(review);
                     return true;
@@ -55,31 +54,46 @@ public class ReviewProcessorService {
             review.setStatus("processed_for_sentiment");
             review.setTimestamp(LocalDateTime.now());
 
-            repository.save(review);
+            // ✅ Handle sector creation / mapping
+            if (review.getCompany() != null && result.getAlert() != null) {
+                String sectorName = result.getAlert().trim();
+                System.out.println("sector is this"+sectorName);
+                Company company = review.getCompany();
+
+                Optional<Sector> existingSector = sectorRepository.findByCompanyAndName(company,sectorName);
+                Sector sector = existingSector.orElseGet(() -> {
+                    Sector newSector = new Sector();
+                    newSector.setName(sectorName);
+                    newSector.setCompany(company);
+                    return sectorRepository.save(newSector);
+                });
+
+                // If Review has a sector field, set it here (if you added it)
+                // review.setSector(sector);
+                log.info("🏷️ Sector '{}' linked to company '{}'", sector.getName(), company.getName());
+            }
+
+            reviewRepository.save(review);
 
             if (shouldTriggerAlert(review)) {
                 alertService.triggerAlert(review);
-                
-                // Create a high-priority suggestion for negative reviews
                 suggestionService.createSuggestion(
-                    review,
-                    String.format("Urgent attention needed for negative review from %s. Score: %s", 
+                        review,
+                        String.format("Urgent attention needed for negative review from %s. Score: %s",
                                 review.getUsername(), review.getScore()),
-                    "HIGH"
+                        "HIGH"
                 );
-            }
-            // Create normal suggestion for neutral/positive reviews that mention specific issues
-            else if (review.getFeedback().toLowerCase().matches(".*(improve|could be better|suggestion).*")) {
+            } else if (review.getFeedback().toLowerCase().matches(".*(improve|could be better|suggestion).*")) {
                 suggestionService.createSuggestion(
-                    review,
-                    String.format("Customer feedback for improvement from %s: %s", 
+                        review,
+                        String.format("Customer feedback for improvement from %s: %s",
                                 review.getUsername(), review.getFeedback()),
-                    "MEDIUM"
+                        "MEDIUM"
                 );
             }
 
-            log.info("✅ Processed review ID: {} | Sentiment: {} | Score: {}", 
-                     review.getReviewId(), review.getSentiment(), review.getScore());
+            log.info("✅ Processed review ID: {} | Sentiment: {} | Score: {}",
+                    review.getReviewId(), review.getSentiment(), review.getScore());
 
         } catch (Exception e) {
             log.error("❌ Failed to process review ID: {} | Error: {}", review.getReviewId(), e.getMessage());
@@ -94,7 +108,6 @@ public class ReviewProcessorService {
         return feedback.contains("delay") || feedback.contains("broken") || feedback.contains("bad");
     }
 
-    // Run automatically every 5 minutes
     @Scheduled(fixedRate = 300000)
     public void scheduledProcessing() {
         log.info("Running scheduled review processing...");
