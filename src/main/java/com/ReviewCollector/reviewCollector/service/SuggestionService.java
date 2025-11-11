@@ -15,88 +15,69 @@ import java.util.List;
 @AllArgsConstructor
 @Slf4j
 public class SuggestionService {
+
     private final SuggestionRepository suggestionRepository;
     private final UserRepository userRepository;
 
+    // ✅ Create new suggestion for a sector under a company
     @Transactional
-    public Suggestion createSuggestion(Review review, String content, String priority) {
+    public Suggestion createSuggestion(String content, String sectorName, String priority, Company company, SectorAnalysis sectorAnalysis) {
         Suggestion suggestion = Suggestion.builder()
-                .review(review)
-                .company(review.getCompany())
                 .content(content)
+                .sectorName(sectorName)
                 .priority(priority)
                 .status("OPEN")
+                .company(company)
+                .sectorAnalysis(sectorAnalysis)
                 .build();
-        
+
         return suggestionRepository.save(suggestion);
     }
 
+    // ✅ Assign a suggestion to a staff user
     @Transactional
     public Suggestion assignToStaff(Long suggestionId, Long userId) {
         Suggestion suggestion = suggestionRepository.findById(suggestionId)
                 .orElseThrow(() -> new RuntimeException("Suggestion not found"));
-        
+
         User staff = userRepository.findById(userId)
                 .orElseThrow(() -> new RuntimeException("User not found"));
 
         if (staff.getRole() != Role.STAFF) {
-            throw new RuntimeException("Suggestions can only be assigned to staff members");
+            throw new RuntimeException("Only staff members can be assigned suggestions");
         }
 
-        suggestion.setAssignedTo(staff);
         suggestion.setStatus("IN_PROGRESS");
-        
+        suggestion.setUpdatedAt(LocalDateTime.now());
+
         return suggestionRepository.save(suggestion);
     }
 
+    // ✅ Mark suggestion as resolved
     @Transactional
-    public Suggestion markAsHandled(Long suggestionId, Long staffId, String resolution) {
+    public Suggestion markAsResolved(Long suggestionId) {
         Suggestion suggestion = suggestionRepository.findById(suggestionId)
                 .orElseThrow(() -> new RuntimeException("Suggestion not found"));
-        
-        User staff = userRepository.findById(staffId)
-                .orElseThrow(() -> new RuntimeException("User not found"));
 
-        if (!suggestion.getAssignedTo().equals(staff)) {
-            throw new RuntimeException("Only assigned staff can mark suggestions as handled");
-        }
+        suggestion.setStatus("RESOLVED");
+        suggestion.setUpdatedAt(LocalDateTime.now());
 
-        suggestion.setStatus("HANDLED");
-        suggestion.setHandledBy(staff);
-        suggestion.setHandledAt(LocalDateTime.now());
-        suggestion.setResolution(resolution);
-        
         return suggestionRepository.save(suggestion);
     }
 
-    @Transactional
-    public Suggestion reviewHandledSuggestion(Long suggestionId, Long adminId, boolean approved) {
-        Suggestion suggestion = suggestionRepository.findById(suggestionId)
-                .orElseThrow(() -> new RuntimeException("Suggestion not found"));
-        
-        User admin = userRepository.findById(adminId)
-                .orElseThrow(() -> new RuntimeException("User not found"));
-
-        if (admin.getRole() != Role.COMPANY_ADMIN) {
-            throw new RuntimeException("Only company admins can review suggestions");
-        }
-
-        suggestion.setStatus(approved ? "REVIEWED" : "IN_PROGRESS");
-        suggestion.setReviewedAt(approved ? LocalDateTime.now() : null);
-        
-        if (!approved) {
-            suggestion.setHandledAt(null);
-            suggestion.setHandledBy(null);
-        }
-        
-        return suggestionRepository.save(suggestion);
+    // ✅ Fetch active (open/in-progress) suggestions for a company
+    public List<Suggestion> getActiveSuggestionsByCompany(Company company) {
+        return suggestionRepository.findByCompanyAndStatusNot(company, "RESOLVED");
     }
 
-    public List<Suggestion> getPendingReviewForCompany(Company company) {
-        return suggestionRepository.findPendingReview(company);
+    // ✅ Fetch all suggestions for a specific sector under a company
+    public List<Suggestion> getSuggestionsByCompanyAndSector(Company company, String sectorName) {
+        return suggestionRepository.findByCompanyAndSectorName(company, sectorName);
     }
 
-    public List<Suggestion> getActiveSuggestionsForStaff(User staff) {
-        return suggestionRepository.findActiveSuggestions(staff);
+    // ✅ Fetch all suggestions for a company
+    public List<Suggestion> getAllSuggestionsByCompany(Company company) {
+        return suggestionRepository.findByCompany(company);
     }
+
 }

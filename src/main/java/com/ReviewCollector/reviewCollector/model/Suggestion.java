@@ -1,20 +1,17 @@
 package com.ReviewCollector.reviewCollector.model;
 
 import jakarta.persistence.*;
-import lombok.Data;
-import lombok.NoArgsConstructor;
-import lombok.AllArgsConstructor;
-import lombok.Builder;
-
+import lombok.*;
 import java.time.LocalDateTime;
 
 @Entity
 @Data
+@Builder
 @NoArgsConstructor
 @AllArgsConstructor
-@Builder
 @Table(name = "suggestions")
 public class Suggestion {
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -22,41 +19,31 @@ public class Suggestion {
     @Column(columnDefinition = "TEXT")
     private String content;
 
-    @Column(length = 50)
-    private String status; // OPEN, IN_PROGRESS, HANDLED, REVIEWED
-
-    @Column(columnDefinition = "TEXT")
-    private String resolution;
+    @Column(nullable = false)
+    private String sectorName;
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "review_id")
-    private Review review;
+    @JoinColumn(name = "sector_analysis_id")
+    private SectorAnalysis sectorAnalysis;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "company_id")
     private Company company;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "assigned_to")
-    private User assignedTo;
-
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "handled_by")
-    private User handledBy;
-
-    @Column(nullable = false)
-    private LocalDateTime createdAt;
-
-    private LocalDateTime handledAt;
-    private LocalDateTime reviewedAt;
-
+    private String status;   // OPEN, IN_PROGRESS, RESOLVED
     private String priority; // HIGH, MEDIUM, LOW
+
+    private LocalDateTime createdAt;
+    private LocalDateTime updatedAt;
 
     @PrePersist
     protected void onCreate() {
         createdAt = LocalDateTime.now();
-        if (status == null) {
-            status = "OPEN";
-        }
+        updatedAt = createdAt;
+    }
+
+    @PreUpdate
+    protected void onUpdate() {
+        updatedAt = LocalDateTime.now();
     }
 }

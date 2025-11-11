@@ -21,38 +21,38 @@ public class SuggestionController {
             @RequestParam Long staffId) {
         return ResponseEntity.ok(suggestionService.assignToStaff(suggestionId, staffId));
     }
+//
+//    @PostMapping("/{suggestionId}/handle")
+//    public ResponseEntity<Suggestion> handleSuggestion(
+//            @PathVariable Long suggestionId,
+//            @RequestParam Long staffId,
+//            @RequestBody Map<String, String> payload) {
+//        return ResponseEntity.ok(suggestionService.markAsHandled(
+//                suggestionId,
+//                staffId,
+//                payload.get("resolution")));
+//    }
 
-    @PostMapping("/{suggestionId}/handle")
-    public ResponseEntity<Suggestion> handleSuggestion(
-            @PathVariable Long suggestionId,
-            @RequestParam Long staffId,
-            @RequestBody Map<String, String> payload) {
-        return ResponseEntity.ok(suggestionService.markAsHandled(
-                suggestionId, 
-                staffId, 
-                payload.get("resolution")));
-    }
+//    @PostMapping("/{suggestionId}/review")
+//    public ResponseEntity<Suggestion> reviewSuggestion(
+//            @PathVariable Long suggestionId,
+//            @RequestParam Long adminId,
+//            @RequestParam boolean approved) {
+//        return ResponseEntity.ok(suggestionService.reviewHandledSuggestion(
+//                suggestionId,
+//                adminId,
+//                approved));
+//    }
 
-    @PostMapping("/{suggestionId}/review")
-    public ResponseEntity<Suggestion> reviewSuggestion(
-            @PathVariable Long suggestionId,
-            @RequestParam Long adminId,
-            @RequestParam boolean approved) {
-        return ResponseEntity.ok(suggestionService.reviewHandledSuggestion(
-                suggestionId, 
-                adminId, 
-                approved));
-    }
-
-    @GetMapping("/company/{companyId}/pending-review")
-    public ResponseEntity<List<Suggestion>> getPendingReview(@PathVariable Long companyId) {
-        // Note: You'll need to fetch the company first in a real implementation
-        return ResponseEntity.ok(suggestionService.getPendingReviewForCompany(null));
-    }
-
-    @GetMapping("/staff/{staffId}/active")
-    public ResponseEntity<List<Suggestion>> getActiveSuggestions(@PathVariable Long staffId) {
-        // Note: You'll need to fetch the user first in a real implementation
-        return ResponseEntity.ok(suggestionService.getActiveSuggestionsForStaff(null));
-    }
+//    @GetMapping("/company/{companyId}/pending-review")
+//    public ResponseEntity<List<Suggestion>> getPendingReview(@PathVariable Long companyId) {
+//        // Note: You'll need to fetch the company first in a real implementation
+//        return ResponseEntity.ok(suggestionService.getPendingReviewForCompany(null));
+//    }
+//
+//    @GetMapping("/staff/{staffId}/active")
+//    public ResponseEntity<List<Suggestion>> getActiveSuggestions(@PathVariable Long staffId) {
+//        // Note: You'll need to fetch the user first in a real implementation
+//        return ResponseEntity.ok(suggestionService.getActiveSuggestionsForStaff(null));
+//    }
 }

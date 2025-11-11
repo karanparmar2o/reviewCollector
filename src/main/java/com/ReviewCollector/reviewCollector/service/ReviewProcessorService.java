@@ -77,20 +77,29 @@ public class ReviewProcessorService {
 
             if (shouldTriggerAlert(review)) {
                 alertService.triggerAlert(review);
+
                 suggestionService.createSuggestion(
-                        review,
                         String.format("Urgent attention needed for negative review from %s. Score: %s",
                                 review.getUsername(), review.getScore()),
-                        "HIGH"
+                        result.getAlert() != null ? result.getAlert().trim() : "General", // sector name
+                        "HIGH",
+                        review.getCompany(),
+                        null // sectorAnalysis (if not linking yet)
                 );
-            } else if (review.getFeedback().toLowerCase().matches(".*(improve|could be better|suggestion).*")) {
+
+            } else if (review.getFeedback() != null &&
+                    review.getFeedback().toLowerCase().matches(".*(improve|could be better|suggestion).*")) {
+
                 suggestionService.createSuggestion(
-                        review,
                         String.format("Customer feedback for improvement from %s: %s",
                                 review.getUsername(), review.getFeedback()),
-                        "MEDIUM"
+                        result.getAlert() != null ? result.getAlert().trim() : "General",
+                        "MEDIUM",
+                        review.getCompany(),
+                        null
                 );
             }
+
 
             log.info("✅ Processed review ID: {} | Sentiment: {} | Score: {}",
                     review.getReviewId(), review.getSentiment(), review.getScore());

@@ -26,6 +26,7 @@ public class CompanyAnalysisService {
     private final TopicAnalysisRepository topicAnalysisRepository;
     private final CompanyAnalysisClient analysisClient;
     private final ObjectMapper objectMapper;
+    private final SectorRepository sectorRepository;
 
     @Value("${analysis.target.company:}")
     private String targetCompanyName;
@@ -63,33 +64,48 @@ public class CompanyAnalysisService {
 
     @Transactional
     public Map<String, Object> analyzeCompanyReviews(Company company) {
+        log.info("🔍 Starting analysis for company: {} (ID: {})", company.getName(), company.getCompanyId());
+
         try {
+            log.info("📊 Fetching reviews for company: {}", company.getName());
             List<Review> reviews = reviewRepository.findTop100ByCompanyAndStatusOrderByTimestampDesc(
                     company, "processed_for_sentiment"
             );
+            log.info("✅ Found {} reviews with status 'processed_for_sentiment'", reviews.size());
 
             if (reviews.isEmpty()) {
-                log.info("No reviews to analyze for company: {}", company.getName());
-                return Map.of("message", "No reviews to analyze");
+                log.info("⚠️ No reviews to analyze for company: {}", company.getName());
+                return Map.of("message", "No reviews to analyze for " + company.getName());
             }
 
-            // 🔹 Send data to FastAPI
+            log.info("🚀 Calling FastAPI for analysis...");
             Map<String, Object> analysis = analysisClient.analyzeCompanyReviews(company, reviews);
-            log.info("📦 Received analysis response for {}: {}", company.getName(), analysis);
+            log.info("✅ Received response from FastAPI");
 
-            // ✅ Validate structure
-            if (analysis == null || !analysis.containsKey("sectors")) {
-                log.error("❌ Invalid response structure from FastAPI");
-                throw new IllegalArgumentException("Invalid response structure from FastAPI");
+            if (analysis == null) {
+                log.error("❌ Analysis response is null");
+                return Map.of("error", "No response from FastAPI");
             }
 
-            // ✅ Extract overall sentiment
-            Double overallSentiment = extractOverallSentiment(analysis);
+            if (analysis.containsKey("error") || analysis.containsKey("errors")) {
+                log.warn("⚠️ FastAPI reported an error: {}", analysis);
+                return analysis;
+            }
 
-            // ✅ Extract trend summary and general insights
+            if (!analysis.containsKey("sectors")) {
+                log.error("❌ Invalid response structure from FastAPI: missing 'sectors' key");
+                return Map.of("error", "Invalid response structure from FastAPI", "availableKeys", analysis.keySet());
+            }
+
+            log.info("✅ Extracting overall sentiment...");
+            Double overallSentiment = extractOverallSentiment(analysis);
+            log.info("📈 Overall sentiment: {}", overallSentiment);
+
+            log.info("📝 Extracting trend summary and insights...");
             String trendSummary = (String) analysis.getOrDefault("trend_summary", "");
             List<String> generalInsights = (List<String>) analysis.getOrDefault("general_insights", new ArrayList<>());
 
+            log.info("💾 Creating CompanyAnalysis entity...");
             CompanyAnalysis companyAnalysis = CompanyAnalysis.builder()
                     .company(company)
                     .analyzedAt(LocalDateTime.now())
@@ -98,61 +114,75 @@ public class CompanyAnalysisService {
                     .analysisJson(objectMapper.writeValueAsString(analysis))
                     .build();
 
-// ✅ Set general insights using the JSON setter
             companyAnalysis.setGeneralInsights(generalInsights);
+            log.info("✅ CompanyAnalysis entity created");
 
-
-
-            // ✅ Process and save sectors
+            log.info("🔄 Processing sectors...");
             Object sectorsObj = analysis.get("sectors");
             if (sectorsObj instanceof List<?> sectorsList) {
-                for (Object sectorData : sectorsList) {
+                log.info("📊 Found {} sectors to process", sectorsList.size());
+
+                for (int i = 0; i < sectorsList.size(); i++) {
+                    Object sectorData = sectorsList.get(i);
+                    log.info("🔍 Processing sector {}/{}", i + 1, sectorsList.size());
+
                     if (sectorData instanceof Map) {
                         Map sectorMap = (Map) sectorData;
+                        String sectorName = (String) sectorMap.getOrDefault("sector", "General");
+                        log.info("   Sector name: {}", sectorName);
 
+                        String trend = (String) sectorMap.getOrDefault("trend", "Neutral");
+                        Double avgSentiment = ((Number) sectorMap.getOrDefault("average_sentiment", 0.0)).doubleValue();
+                        List<String> suggestions = (List<String>) sectorMap.getOrDefault("suggestions", new ArrayList<>());
+
+                        log.info("🔍 Looking up or creating sector: {}", sectorName);
+                        Sector sector = sectorRepository.findByCompanyAndName(company, sectorName)
+                                .orElseGet(() -> {
+                                    log.info("   Creating new sector: {}", sectorName);
+                                    Sector newSector = new Sector();
+                                    newSector.setCompany(company);
+                                    newSector.setName(sectorName);
+                                    return sectorRepository.save(newSector);
+                                });
+                        log.info("✅ Sector entity ready: {}", sector.getName());
+
+                        log.info("📝 Creating SectorAnalysis...");
                         SectorAnalysis sectorAnalysis = SectorAnalysis.builder()
                                 .companyAnalysis(companyAnalysis)
-                                .sectorName((String) sectorMap.getOrDefault("sector", "General"))
-                                .trend((String) sectorMap.getOrDefault("trend", "Neutral"))
-                                .averageSentiment(((Number) sectorMap.getOrDefault("average_sentiment", 0.0)).doubleValue())
+                                .sectorName(sector.getName())
+                                .trend(trend)
+                                .averageSentiment(avgSentiment)
                                 .build();
 
-                        // ✅ setSuggestions() handles JSON conversion
-                        sectorAnalysis.setSuggestions(
-                                (List<String>) sectorMap.getOrDefault("suggestions", new ArrayList<>())
-                        );
-
+                        sectorAnalysis.setSuggestions(suggestions);
                         companyAnalysis.getSectors().add(sectorAnalysis);
-
-                        log.debug("✅ Added sector: {} with sentiment: {}",
-                                sectorAnalysis.getSectorName(), sectorAnalysis.getAverageSentiment());
-                    } else {
-                        log.error("❌ Invalid sector entry format: {}", sectorData);
+                        log.info("✅ Sector analysis added");
                     }
                 }
-            } else {
-                log.error("❌ Unexpected 'sectors' type: {}",
-                        sectorsObj != null ? sectorsObj.getClass().getSimpleName() : "null");
             }
 
-
-
-            // ✅ Process and save topics
+            log.info("🔄 Processing topics...");
             Object topicsObj = analysis.get("topics");
             if (topicsObj instanceof List<?> topicsList) {
-                for (Object topicData : topicsList) {
+                log.info("📊 Found {} topics to process", topicsList.size());
+
+                for (int i = 0; i < topicsList.size(); i++) {
+                    Object topicData = topicsList.get(i);
+                    log.info("🔍 Processing topic {}/{}", i + 1, topicsList.size());
+
                     if (topicData instanceof Map) {
                         Map topicMap = (Map) topicData;
+                        String topicName = (String) topicMap.getOrDefault("topic", "General Topic");
+                        log.info("   Topic name: {}", topicName);
 
                         TopicAnalysis topicAnalysis = TopicAnalysis.builder()
                                 .companyAnalysis(companyAnalysis)
-                                .topicName((String) topicMap.getOrDefault("topic", "General Topic"))
+                                .topicName(topicName)
                                 .averageSentiment(((Number) topicMap.getOrDefault("average_sentiment", 0.0)).doubleValue())
                                 .countOfPositiveReviews(((Number) topicMap.getOrDefault("count_of_positive_reviews", 0)).intValue())
                                 .countOfNegativeReviews(((Number) topicMap.getOrDefault("count_of_negative_reviews", 0)).intValue())
                                 .build();
 
-                        // ✅ use new JSON setter methods
                         topicAnalysis.setPositiveReviews(
                                 (List<String>) topicMap.getOrDefault("positive_examples", new ArrayList<>())
                         );
@@ -161,38 +191,31 @@ public class CompanyAnalysisService {
                         );
 
                         companyAnalysis.getTopics().add(topicAnalysis);
-
-                        log.debug("✅ Added topic: {} with sentiment: {}",
-                                topicAnalysis.getTopicName(), topicAnalysis.getAverageSentiment());
-                    } else {
-                        log.error("❌ Invalid topic entry format: {}", topicData);
+                        log.info("✅ Topic analysis added");
                     }
                 }
-            } else {
-                log.warn("⚠️ No topics found in analysis response");
             }
 
-
-            // ✅ Save everything (cascade will save related entities)
+            log.info("💾 Saving CompanyAnalysis to database...");
             CompanyAnalysis savedAnalysis = analysisRepository.save(companyAnalysis);
+            log.info("✅ Saved analysis with ID: {}", savedAnalysis.getId());
 
-            log.info("✅ Saved analysis with {} sectors and {} topics",
-                    companyAnalysis.getSectors().size(),
-                    companyAnalysis.getTopics().size());
-
-            // ✅ Update review statuses
+            log.info("🔄 Updating review statuses...");
             for (Review review : reviews) {
                 review.setStatus("PROCESSED");
             }
             reviewRepository.saveAll(reviews);
+            log.info("✅ Updated {} review statuses", reviews.size());
 
-            log.info("✅ Successfully analyzed {} reviews for company: {}", reviews.size(), company.getName());
+            log.info("🎉 Successfully analyzed {} reviews for company: {}", reviews.size(), company.getName());
             return analysis;
 
         } catch (Exception e) {
-            log.error("❌ Error analyzing reviews for company {}: {}",
-                    company.getName(), e.getMessage(), e);
-            return Map.of("error", e.getMessage());
+            log.error("❌ ERROR at some point in analysis for company {}", company.getName());
+            log.error("❌ Exception type: {}", e.getClass().getName());
+            log.error("❌ Exception message: {}", e.getMessage());
+            log.error("❌ Stack trace:", e);
+            return Map.of("error", e.getMessage(), "company", company.getName());
         }
     }
 

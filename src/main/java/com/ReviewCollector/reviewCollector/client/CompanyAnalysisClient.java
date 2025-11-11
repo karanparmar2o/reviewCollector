@@ -99,7 +99,33 @@ public class CompanyAnalysisClient {
             log.info("✅ Successfully parsed response with {} keys", parsedResponse.size());
             log.debug("📊 Parsed Keys: {}", parsedResponse.keySet());
 
-            return parsedResponse;
+            // Normalize/unwrap common wrapper keys that may contain the real analysis
+            if (parsedResponse.containsKey("sectors")) {
+                return parsedResponse;
+            }
+
+            String[] wrappers = new String[]{"data", "result", "analysis", "payload"};
+            for (String w : wrappers) {
+                Object inner = parsedResponse.get(w);
+                if (inner instanceof Map) {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> innerMap = (Map<String, Object>) inner;
+                    if (innerMap.containsKey("sectors")) {
+                        log.info("🔧 Unwrapped FastAPI response from '{}' wrapper", w);
+                        return innerMap;
+                    }
+                }
+            }
+
+            // If response contains an explicit error field, propagate it
+            if (parsedResponse.containsKey("error") || parsedResponse.containsKey("errors")) {
+                log.warn("⚠️ FastAPI returned error payload: {}", parsedResponse);
+                return parsedResponse;
+            }
+
+            // Unknown structure: return an informative error map (service will log and return this to caller)
+            log.error("❌ Unexpected FastAPI response structure: keys={}", parsedResponse.keySet());
+            return Map.of("error", "Unexpected FastAPI response structure", "keys", parsedResponse.keySet(), "raw", prettyJson);
 
         } catch (RestClientException e) {
             log.error("❌ RestClient error calling FastAPI for company {}: {}", company.getName(), e.getMessage());
