@@ -30,8 +30,20 @@ public class Suggestion {
     @JoinColumn(name = "company_id")
     private Company company;
 
-    private String status;   // OPEN, IN_PROGRESS, RESOLVED
+    private String status;   // NEW, IN_PROGRESS, RESOLVED
     private String priority; // HIGH, MEDIUM, LOW
+
+    // ✅ New fields to handle actions
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "assigned_to_id")
+    private User assignedTo; // which staff/admin is responsible
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "resolved_by_id")
+    private User resolvedBy; // who closed the suggestion
+
+    @Column(columnDefinition = "TEXT")
+    private String resolutionNotes; // notes when marking resolved
 
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

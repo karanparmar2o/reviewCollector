@@ -1,8 +1,9 @@
 package com.ReviewCollector.reviewCollector.controller;
 
+import com.ReviewCollector.reviewCollector.DTO.SuggestionDTO;
 import com.ReviewCollector.reviewCollector.model.Suggestion;
 import com.ReviewCollector.reviewCollector.service.SuggestionService;
-import lombok.AllArgsConstructor;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
@@ -11,48 +12,56 @@ import java.util.Map;
 
 @RestController
 @RequestMapping("/api/suggestions")
-@AllArgsConstructor
+@RequiredArgsConstructor
 public class SuggestionController {
+
     private final SuggestionService suggestionService;
 
+    // 🔹 Assign suggestion to staff (by SUPER_ADMIN or COMPANY_ADMIN)
     @PostMapping("/{suggestionId}/assign")
     public ResponseEntity<Suggestion> assignSuggestion(
             @PathVariable Long suggestionId,
-            @RequestParam Long staffId) {
-        return ResponseEntity.ok(suggestionService.assignToStaff(suggestionId, staffId));
+            @RequestParam Long actingUserId,
+            @RequestParam Long assignedToUserId) {
+
+        Suggestion updated = suggestionService.assignSuggestion(actingUserId, suggestionId, assignedToUserId);
+        return ResponseEntity.ok(updated);
     }
-//
-//    @PostMapping("/{suggestionId}/handle")
-//    public ResponseEntity<Suggestion> handleSuggestion(
-//            @PathVariable Long suggestionId,
-//            @RequestParam Long staffId,
-//            @RequestBody Map<String, String> payload) {
-//        return ResponseEntity.ok(suggestionService.markAsHandled(
-//                suggestionId,
-//                staffId,
-//                payload.get("resolution")));
-//    }
 
-//    @PostMapping("/{suggestionId}/review")
-//    public ResponseEntity<Suggestion> reviewSuggestion(
-//            @PathVariable Long suggestionId,
-//            @RequestParam Long adminId,
-//            @RequestParam boolean approved) {
-//        return ResponseEntity.ok(suggestionService.reviewHandledSuggestion(
-//                suggestionId,
-//                adminId,
-//                approved));
-//    }
+    // 🔹 Update suggestion status (OPEN, IN_PROGRESS, RESOLVED)
+    @PostMapping("/{suggestionId}/status")
+    public ResponseEntity<SuggestionDTO> updateStatus(
+            @PathVariable Long suggestionId,
+            @RequestParam Long actingUserId,
+            @RequestParam String newStatus) {
 
-//    @GetMapping("/company/{companyId}/pending-review")
-//    public ResponseEntity<List<Suggestion>> getPendingReview(@PathVariable Long companyId) {
-//        // Note: You'll need to fetch the company first in a real implementation
-//        return ResponseEntity.ok(suggestionService.getPendingReviewForCompany(null));
-//    }
-//
-//    @GetMapping("/staff/{staffId}/active")
-//    public ResponseEntity<List<Suggestion>> getActiveSuggestions(@PathVariable Long staffId) {
-//        // Note: You'll need to fetch the user first in a real implementation
-//        return ResponseEntity.ok(suggestionService.getActiveSuggestionsForStaff(null));
-//    }
+        Suggestion suggestion = suggestionService.updateStatus(suggestionId, actingUserId, newStatus);
+        return ResponseEntity.ok(suggestionService.toDto(suggestion));  // returns DTO
+    }
+
+
+
+    // 🔹 Mark suggestion as resolved (with optional notes)
+    @PostMapping("/{suggestionId}/resolve")
+    public ResponseEntity<Suggestion> resolveSuggestion(
+            @PathVariable Long suggestionId,
+            @RequestParam Long actingUserId,
+            @RequestBody(required = false) Map<String, String> body) {
+
+        String notes = (body != null) ? body.getOrDefault("notes", null) : null;
+        Suggestion resolved = suggestionService.resolveSuggestion(actingUserId, suggestionId, notes);
+        return ResponseEntity.ok(resolved);
+    }
+
+    // 🔹 Get all suggestions for a company
+    @GetMapping("/company/{companyId}")
+    public ResponseEntity<List<Suggestion>> getSuggestionsByCompany(@PathVariable Long companyId) {
+        return ResponseEntity.ok(suggestionService.getSuggestionsByCompany(companyId));
+    }
+
+    // 🔹 Get all suggestions assigned to a staff
+    @GetMapping("/assigned/{userId}")
+    public ResponseEntity<List<Suggestion>> getSuggestionsAssignedTo(@PathVariable Long userId) {
+        return ResponseEntity.ok(suggestionService.getSuggestionsAssignedTo(userId));
+    }
 }
